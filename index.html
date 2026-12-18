@@ -1087,7 +1087,8 @@ async function useItem(i, anchor){
     if (thyroidMicrocyst || carotidPlaque) {
         const selected = await askFindingSize(anchor, x.label,
             thyroidMicrocyst ? "미세 낭종" : "작은 경화반",
-            ["우측", "좌측", thyroidMicrocyst ? "양엽" : "양측"], thyroidMicrocyst);
+            thyroidMicrocyst ? ["우엽", "좌엽", "협부", "양엽"] : ["우측", "좌측", "양측"], thyroidMicrocyst);
+
         if (selected === null) return;
         const { side, small, size } = selected;
         if (thyroidMicrocyst) {
