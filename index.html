@@ -515,7 +515,7 @@ const CATEGORY_ORDER = [
   "복부", "유방", "갑상선", "경동맥", "자궁", "전립선", "심장", "방광", "복부대동맥", "종검", "히스토리/의사"
 ];
 
-const ABDOMINAL_ORGANS = ["간", "담낭", "담도", "신장", "췌장", "비장"];
+const ABDOMINAL_ORGANS = ["결과지", "간", "담낭", "담도", "신장", "췌장", "비장"];
 const DEFAULT_DATA = [];
 
 function displayCategory(category) {
@@ -642,13 +642,15 @@ function render(){
 
     if (showOrganNav) {
         const generalItems = items.filter(x => !ABDOMINAL_ORGANS.includes(abdominalOrgan(x)));
-        itemList.innerHTML = generalItems.map(renderItem).join("") + ABDOMINAL_ORGANS.map((organ, index) => {
+        const sections = ABDOMINAL_ORGANS.map((organ, index) => {
             const organItems = items.filter(x => abdominalOrgan(x) === organ);
             return `<section aria-labelledby="organ-${index}">
                 <h3 class="organ-heading" id="organ-${index}" tabindex="-1">${organ}</h3>
                 ${organItems.map(renderItem).join("") || '<p class="organ-empty">등록된 문구가 없습니다.</p>'}
             </section>`;
-        }).join("");
+        });
+        // 결과지 칸을 맨 위에, 그다음 분류 없는 문구, 그다음 장기별 칸
+        itemList.innerHTML = sections[0] + generalItems.map(renderItem).join("") + sections.slice(1).join("");
     } else {
         itemList.innerHTML = items.map(renderItem).join("") || '<div style="padding:20px;color:#777">검색 결과가 없습니다.</div>';
     }
@@ -703,6 +705,13 @@ function reformatNumbers(){
         const subMatch = line.match(/^(\s*)@\s*(.*)$/);
         const oldMain = line.match(/^(\s*)\d+\.\s*(.*)$/);
         const oldSub = line.match(/^(\s*)\d+\)\s*(.*)$/);
+
+        // 부위 제목(<복부 초음파> 등)이 나오면 번호를 1부터 다시 시작
+        if(!mainMatch && !subMatch && !oldMain && !oldSub && /<[^<>]+>/.test(line)){
+            mainIdx = 0;
+            subIdx = 0;
+            return line;
+        }
 
         if(mainMatch || oldMain){
             mainIdx++;
@@ -1282,6 +1291,12 @@ function insertResultPhrase(t, appendInline = false, blankLineBefore = false, in
     if (title && t.trim() && !r.value.includes(title) && !t.includes(title)) {
         const separator = appendInline ? " " : blankLineBefore ? "\n\n" : "\n";
         t = ",           " + title + separator + (appendInline || blankLineBefore ? t.trimStart() : t);
+        // 앞에 다른 부위 내용이 있으면 새 부위 제목 앞에 빈 줄 2개
+        const before = r.value.slice(0, r.selectionStart ?? r.value.length);
+        if (before.trim()) {
+            const trailing = (before.match(/(?:\n[ \t]*)+$/)?.[0] || "").split("\n").length - 1;
+            t = "\n".repeat(Math.max(0, 3 - Math.max(trailing, 1))) + t;
+        }
         appendInline = false;
         blankLineBefore = false;
     }
