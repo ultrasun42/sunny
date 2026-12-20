@@ -1082,8 +1082,11 @@ async function useItem(i, anchor){
     let x = data[i];
     const label = String(x.label || "").replace(/\s+/g, "");
     if (label === "소견") return;
+    // 복부·자궁 "정상"(복부는 "특이사항없음"도) → 마무리 문구 안 붙임
+    const normalPhrase = (displayCategory(x.category) === "복부" || x.category === "자궁") &&
+        (/^정상/.test(label) || (displayCategory(x.category) === "복부" && label === "특이사항없음"));
     const insertItemPhrase = (phrase, inline, blankLine, inlineTitle) =>
-        insertResultPhrase(phrase, inline, blankLine, inlineTitle, examTitle(x.category));
+        insertResultPhrase(phrase, inline, blankLine, inlineTitle, examTitle(x.category), normalPhrase);
 
     const liverFinding = displayCategory(x.category) === "복부" && abdominalOrgan(x) === "간" &&
         (label === "간낭종" || label === "간석회화" || label === "간혈관종");
@@ -1283,23 +1286,140 @@ async function useItem(i, anchor){
     const uterusStatus = x.category === "자궁" && label === "폐경,월경";
     const appendInline = uterusStatus || (x.category === "변화" && /^(?:NEW|큰변화없음|변화없음)$/i.test(label));
     const blankLineBefore = displayCategory(x.category) === "복부" && /^(?:특이사항없음|erectedliver)$/i.test(label);
+    if (displayCategory(x.category) === "종검") {
+        insertTopPhrase(t);
+        return;
+    }
     insertItemPhrase(t, appendInline, blankLineBefore, uterusStatus ? "<자궁 난소 초음파>" : "");
 }
 
-function insertResultPhrase(t, appendInline = false, blankLineBefore = false, inlineTitle = "", title = ""){
-    let r = document.getElementById("result");
-    if (title && t.trim() && !r.value.includes(title) && !t.includes(title)) {
-        const separator = appendInline ? " " : blankLineBefore ? "\n\n" : "\n";
-        t = ",           " + title + separator + (appendInline || blankLineBefore ? t.trimStart() : t);
-        // 앞에 다른 부위 내용이 있으면 새 부위 제목 앞에 빈 줄 2개
-        const before = r.value.slice(0, r.selectionStart ?? r.value.length);
-        if (before.trim()) {
-            const trailing = (before.match(/(?:\n[ \t]*)+$/)?.[0] || "").split("\n").length - 1;
-            t = "\n".repeat(Math.max(0, 3 - Math.max(trailing, 1))) + t;
+// 결과지 부위 순서 (이 순서대로 자동 정렬)
+const RESULT_SECTION_ORDER = ["<복부 초음파>", "<유방 초음파>", "<갑상선 초음파>", "<경동맥 초음파>", "<자궁 난소 초음파>", "<전립선 초음파>", "<심장 초음파>"];
+// 부위별 마무리 문구 (처음 넣을 때 자동으로 붙고, 이후 문구는 그 위로 들어감)
+const SECTION_FOOTERS = new Map([
+    ["<복부 초음파>", { mark: "그 외 특이사항 없습니다.", text: "그 외 특이사항 없습니다.\n\n  * Poor image for pancreas tail      * Poor image  (d/t  fat and gas)" }],
+    ["<자궁 난소 초음파>", { mark: "그 외 특이사항 없습니다.", text: "그 외 특이사항 없습니다." }]
+]);
+
+// 종검 문구: 결과지 맨 위에 모아서 넣고, 아래에 빈 줄 하나
+let topBlock = "";
+function isTopBlock(text) {
+    return !!topBlock && text === topBlock;
+}
+
+function insertTopPhrase(t) {
+    const r = document.getElementById("result");
+    const phrase = t.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+    if (!phrase) return;
+    const hasBlock = topBlock && r.value.startsWith(topBlock);
+    const rest = (hasBlock ? r.value.slice(topBlock.length) : r.value).replace(/^\s+/, "");
+    topBlock = hasBlock ? topBlock + "\n" + phrase : phrase;
+    finishSectionInsert(r, topBlock + "\n\n" + rest, phrase);
+}
+
+function findResultSections(value) {
+    return RESULT_SECTION_ORDER.map(title => {
+        const index = value.indexOf(title);
+        if (index < 0) return null;
+        const lineStart = value.lastIndexOf("\n", index) + 1;
+        const nextBreak = value.indexOf("\n", index);
+        return { title, lineStart, lineEnd: nextBreak < 0 ? value.length : nextBreak };
+    }).filter(Boolean).sort((a, b) => a.lineStart - b.lineStart);
+}
+
+// 유방·갑상선: 하위 항목이 1개면 "1. 우측유방- 작은 낭종" 한 줄, 2개부터 줄바꿈
+const INLINE_SUB_SECTIONS = ["<유방 초음파>", "<갑상선 초음파>"];
+function normalizeSubItems(value) {
+    const lines = value.split("\n");
+    const out = [];
+    let section = "";
+    const mainRe = /^(\s*)(\d+\.|#)\s*(.*)$/;
+    const subRe = /^(\s*)(?:\d+\)|@)\s*(.*)$/;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const title = RESULT_SECTION_ORDER.find(name => line.includes(name));
+        if (title) section = title;
+        const main = line.match(mainRe);
+        if (!main || !INLINE_SUB_SECTIONS.includes(section)) {
+            out.push(line);
+            continue;
         }
-        appendInline = false;
-        blankLineBefore = false;
+        const subs = [];
+        while (i + 1 < lines.length && subRe.test(lines[i + 1])) subs.push(lines[++i]);
+        const content = main[3].replace(/\s+$/, "");
+        const merged = content.match(/^(.*?-)\s+(\S.*)$/);
+        if (merged && subs.length) {
+            // 한 줄로 붙어 있던 항목에 새 항목이 추가됨 → 다시 줄바꿈
+            const indent = subs[0].match(subRe)[1] || "     ";
+            out.push(main[1] + main[2] + " " + merged[1], indent + "@ " + merged[2], ...subs);
+        } else if (content.endsWith("-") && subs.length === 1) {
+            out.push(main[1] + main[2] + " " + content + " " + subs[0].match(subRe)[2]);
+        } else {
+            out.push(line, ...subs);
+        }
     }
+    return out.join("\n");
+}
+
+function finishSectionInsert(r, value, phrase) {
+    r.value = normalizeSubItems(value);
+    reformatNumbers();
+    r.focus();
+    r.selectionStart = r.selectionEnd = r.value.length;
+    navigator.clipboard.writeText(phrase);
+}
+
+function createResultSection(r, title, t, appendInline, blankLineBefore, noFooter = false) {
+    const footer = noFooter ? undefined : SECTION_FOOTERS.get(title);
+    const phrase = appendInline ? t.trim().replace(/\s*\n\s*/g, " ") : t.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+    const separator = appendInline ? " " : blankLineBefore ? "\n\n" : "\n";
+    const block = ",           " + title + separator + phrase + (footer ? "\n\n" + footer.text : "");
+    const order = RESULT_SECTION_ORDER.indexOf(title);
+    const next = findResultSections(r.value).find(sec => RESULT_SECTION_ORDER.indexOf(sec.title) > order);
+    const head = r.value.slice(0, next ? next.lineStart : r.value.length).replace(/\s+$/, "");
+    const tail = next ? "\n\n\n" + r.value.slice(next.lineStart) : "";
+    finishSectionInsert(r, head + (head ? (isTopBlock(head) ? "\n\n" : "\n\n\n") : "") + block + tail, phrase);
+}
+
+function insertIntoResultSection(r, title, t, blankLineBefore) {
+    const value = r.value;
+    const sections = findResultSections(value);
+    const pos = sections.findIndex(sec => sec.title === title);
+    const sec = sections[pos];
+    const regionEnd = sections[pos + 1] ? sections[pos + 1].lineStart : value.length;
+    const footer = SECTION_FOOTERS.get(title);
+    let footerIndex = footer ? value.indexOf(footer.mark, sec.lineEnd) : -1;
+    if (footerIndex >= regionEnd) footerIndex = -1;
+    const contentEnd = footerIndex >= 0 ? footerIndex : regionEnd;
+    const head = value.slice(0, contentEnd).replace(/\s+$/, "");
+    const phrase = t.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+    const caret = r.selectionStart;
+    // 커서를 이 부위 안에 놓고 눌렀으면 그 자리에 넣기
+    if (caret > sec.lineEnd && caret < head.length) {
+        let prefix = value.slice(0, caret), suffix = value.slice(r.selectionEnd);
+        if (!prefix.endsWith("\n")) prefix += "\n";
+        if (suffix && !suffix.startsWith("\n")) suffix = "\n" + suffix;
+        finishSectionInsert(r, prefix + phrase + suffix, phrase);
+        return;
+    }
+    const rest = value.slice(contentEnd);
+    const tail = footerIndex >= 0 ? "\n\n" + rest : rest.trim() ? "\n\n\n" + rest.replace(/^\s+/, "") : "";
+    finishSectionInsert(r, head + (blankLineBefore ? "\n\n" : "\n") + phrase + tail, phrase);
+}
+
+function insertResultPhrase(t, appendInline = false, blankLineBefore = false, inlineTitle = "", title = "", noFooter = false){
+    let r = document.getElementById("result");
+    if (RESULT_SECTION_ORDER.includes(title) && t.trim() && !t.includes(title)) {
+        if (!r.value.includes(title)) {
+            createResultSection(r, title, t, appendInline, blankLineBefore, noFooter);
+            return;
+        }
+        if (!appendInline) {
+            insertIntoResultSection(r, title, t, blankLineBefore);
+            return;
+        }
+    }
+
     if (appendInline) {
         const titleIndex = inlineTitle ? r.value.lastIndexOf(inlineTitle) : -1;
         const cursor = titleIndex >= 0 ? titleIndex + inlineTitle.length : (r.selectionEnd ?? r.value.length);
